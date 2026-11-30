@@ -5,6 +5,7 @@ import ProtectedRoute from './components/ProtectedRoute'
 import LoginPage from './pages/LoginPage'
 import DashboardPage from './pages/DashboardPage'
 import UsersPage from './pages/UsersPage'
+import AppUsersPage from './pages/AppUsersPage'
 import ShiftListPage from './pages/ShiftListPage'
 import ShiftSyncDetailPage from './pages/ShiftSyncDetailPage'
 import CronPage from './pages/CronPage'
@@ -48,6 +49,7 @@ export default function App() {
           <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="dashboard"      element={<DashboardPage />} />
           <Route path="users"          element={<UsersPage />} />
+          <Route path="app-users"      element={<AppUsersPage />} />
           <Route path="shifts"         element={<ShiftsPage />} />
           <Route path="xn-api/shifts"            element={<ShiftListPage />} />
           <Route path="webhook/staff-updated"          element={<StaffUpdatedPage />} />

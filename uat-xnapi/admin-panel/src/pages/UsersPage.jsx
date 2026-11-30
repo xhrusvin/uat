@@ -75,6 +75,9 @@ export default function UsersPage() {
   const page        = useUsersStore((s) => s.page)
   const perPage     = useUsersStore((s) => s.perPage)
   const search      = useUsersStore((s) => s.search)
+  const status      = useUsersStore((s) => s.status)
+  const source      = useUsersStore((s) => s.source)
+  const sources     = useUsersStore((s) => s.sources)
   const dateFrom    = useUsersStore((s) => s.dateFrom)
   const dateTo      = useUsersStore((s) => s.dateTo)
   const listLoading = useUsersStore((s) => s.listLoading)
@@ -100,7 +103,10 @@ export default function UsersPage() {
   }
   const debounceRef                     = useRef(null)
 
-  useEffect(() => { usersService.init() }, [])
+  useEffect(() => {
+    usersService.init()
+    usersService.loadSources()
+  }, [])
 
   const handleSearchChange = (val) => {
     setSearchInput(val)
@@ -134,7 +140,11 @@ export default function UsersPage() {
     }
   }
 
-  const hasFilters = search || dateFrom || dateTo
+  const hasFilters = search || status || source || dateFrom || dateTo
+
+  const sourceOptions = sources.length
+    ? sources
+    : ['recruitment', 'recruitment/staff']
 
   return (
     <div className="p-8">
@@ -159,6 +169,35 @@ export default function UsersPage() {
             </svg>
             <input type="text" className="input pl-9" placeholder="Search name, email, phone…"
               value={searchInput} onChange={(e) => handleSearchChange(e.target.value)} />
+          </div>
+
+          {/* Status */}
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-gray-500 whitespace-nowrap">Status</span>
+            <select
+              value={status}
+              onChange={(e) => usersService.setStatus(e.target.value)}
+              className="input w-32 py-1.5">
+              <option value="">All</option>
+              <option value="Enabled">Enabled</option>
+              <option value="Disabled">Disabled</option>
+            </select>
+          </div>
+
+          {/* Source */}
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-gray-500 whitespace-nowrap">Source</span>
+            <select
+              value={source}
+              onChange={(e) => usersService.setSource(e.target.value)}
+              className="input w-44 py-1.5">
+              <option value="">All</option>
+              {sourceOptions.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
+              <option value="recruitment*">recruitment + staff</option>
+              <option value="none">No source</option>
+            </select>
           </div>
 
           {/* Date range */}
@@ -208,6 +247,16 @@ export default function UsersPage() {
                 Search: "{search}"
               </span>
             )}
+            {status && (
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs bg-green-50 text-green-700 font-medium">
+                Status: {status}
+              </span>
+            )}
+            {source && (
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs bg-amber-50 text-amber-700 font-medium">
+                Source: {source === 'none' ? 'No source' : source === 'recruitment*' ? 'recruitment + staff' : source}
+              </span>
+            )}
             {(dateFrom || dateTo) && (
               <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs bg-purple-50 text-purple-700 font-medium">
                 Joined: {dateFrom || '…'} → {dateTo || '…'}
@@ -236,6 +285,7 @@ export default function UsersPage() {
                 <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wide">Tags</th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wide">Phone</th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wide">Designation</th>
+                <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wide">Source</th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wide">Status</th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wide">
                   <div className="flex items-center gap-1">
@@ -251,14 +301,14 @@ export default function UsersPage() {
             <tbody className="divide-y divide-gray-100">
               {listLoading ? (
                 Array.from({ length: 8 }).map((_, i) => (
-                  <tr key={i}>{Array.from({ length: 8 }).map((_, j) => (
+                  <tr key={i}>{Array.from({ length: 9 }).map((_, j) => (
                     <td key={j} className="px-5 py-3.5">
                       <div className="h-4 bg-gray-100 rounded animate-pulse" />
                     </td>
                   ))}</tr>
                 ))
               ) : !error && users.length === 0 ? (
-                <tr><td colSpan={8} className="px-5 py-16 text-center text-sm text-gray-400">
+                <tr><td colSpan={9} className="px-5 py-16 text-center text-sm text-gray-400">
                   No users found{hasFilters ? ' — try adjusting your filters' : ''}
                 </td></tr>
               ) : (
@@ -282,6 +332,11 @@ export default function UsersPage() {
                     </td>
                     <td className="px-5 py-3.5 text-gray-500 cursor-pointer" onClick={() => setSelectedId(u.id)}>{u.phone || '—'}</td>
                     <td className="px-5 py-3.5 text-gray-500 text-xs cursor-pointer" onClick={() => setSelectedId(u.id)}>{u.designation || '—'}</td>
+                    <td className="px-5 py-3.5 cursor-pointer" onClick={() => setSelectedId(u.id)}>
+                      {u.source
+                        ? <span className="px-1.5 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-700 whitespace-nowrap">{u.source}</span>
+                        : <span className="text-gray-400 text-xs">—</span>}
+                    </td>
                     <td className="px-5 py-3.5 cursor-pointer" onClick={() => setSelectedId(u.id)}><StatusBadge status={u.status} /></td>
                     <td className="px-5 py-3.5 text-gray-400 text-xs cursor-pointer" onClick={() => setSelectedId(u.id)}>
                       {u.created_at ? new Date(u.created_at).toLocaleDateString('en-GB', {

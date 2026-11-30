@@ -38,6 +38,7 @@ class UserResponse(BaseModel):
     designation: Optional[str] = None
     created_at: Optional[datetime] = None
     tags: Optional[list] = []
+    source: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -45,3 +46,33 @@ class UserResponse(BaseModel):
 class UserListResponse(BaseModel):
     total: int
     users: list[UserResponse]
+
+
+# ── Application (login-enabled) users ─────────────────────────────────────────
+
+class AppUserResponse(BaseModel):
+    """A user who holds credentials for this application."""
+    id: str
+    email: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    is_admin: bool = False
+    status: Optional[str] = None
+    designation: Optional[str] = None
+    source: Optional[str] = None
+    xn_user_id: Optional[str] = None
+    login_enabled: bool = False
+    created_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+class AppUserListResponse(BaseModel):
+    total: int
+    users: list[AppUserResponse]
+
+
+class UserSourcesResponse(BaseModel):
+    sources: list[str]

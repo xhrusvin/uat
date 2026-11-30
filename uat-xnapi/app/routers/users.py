@@ -10,7 +10,14 @@ from slowapi.util import get_remote_address
 from app.core.config import settings
 from app.core.security import verify_api_key
 from app.models.user import User
-from app.schemas.user import UserListResponse, UserResponse, UserUpdate
+from app.schemas.user import (
+    AppUserListResponse,
+    AppUserResponse,
+    UserListResponse,
+    UserResponse,
+    UserSourcesResponse,
+    UserUpdate,
+)
 
 logger = logging.getLogger(__name__)
 limiter = Limiter(key_func=get_remote_address)
@@ -36,7 +43,72 @@ def _user_to_response(user: User) -> UserResponse:
         designation=user.designation,
         created_at=user.created_at,
         tags=user.tags or [],
+        source=user.source,
     )
+
+
+# ── Filter helpers ────────────────────────────────────────────────────────────
+
+# Statuses the UI offers; anything else is rejected so a typo never silently
+# returns an empty list.
+ALLOWED_STATUSES = {"enabled", "disabled"}
+
+# Known upstream sources. Kept as a fallback for the dropdown when the
+# collection has no distinct values yet.
+KNOWN_SOURCES = ["recruitment", "recruitment/staff"]
+
+
+def _exact_ci(value: str) -> dict:
+    """Case-insensitive exact match on a string field."""
+    import re
+    return {"$regex": f"^{re.escape(value.strip())}$", "$options": "i"}
+
+
+def _coerce_datetime(value):
+    """created_at is a datetime in most docs but a string in some older ones."""
+    if value is None or isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _build_status_filter(status: Optional[str]) -> dict:
+    if not status:
+        return {}
+    if status.strip().lower() not in ALLOWED_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid status. Use 'Enabled' or 'Disabled'",
+        )
+    return {"status": _exact_ci(status)}
+
+
+def _build_source_filter(source: Optional[str]) -> dict:
+    """
+    Matches users.source exactly (case-insensitive).
+
+    'recruitment' matches only plain recruitment records — it does NOT swallow
+    'recruitment/staff'. Pass source=recruitment/staff for those, or
+    source=recruitment* to match recruitment and everything under it.
+    """
+    if not source:
+        return {}
+    source = source.strip()
+    if source.endswith("*"):
+        import re
+        prefix = source[:-1]
+        return {"source": {"$regex": f"^{re.escape(prefix)}", "$options": "i"}}
+    if source.lower() in ("none", "unset", "__none__"):
+        return {"$or": [
+            {"source": {"$exists": False}},
+            {"source": None},
+            {"source": ""},
+        ]}
+    return {"source": _exact_ci(source)}
 
 
 def _build_date_filter(date_from, date_to):
@@ -77,6 +149,16 @@ async def list_users(
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     search: Optional[str] = Query(None),
+    status: Optional[str] = Query(
+        None, description="Filter by account status: Enabled or Disabled"),
+    source: Optional[str] = Query(
+        None,
+        description=(
+            "Filter by upstream source — e.g. 'recruitment' or "
+            "'recruitment/staff'. Use a trailing * for a prefix match "
+            "('recruitment*'), or 'none' for records with no source."
+        ),
+    ),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
 ):
@@ -109,6 +191,14 @@ async def list_users(
                 {"tags.name":   {"$regex": search, "$options": "i"}},
             ]})
 
+    status_filter = _build_status_filter(status)
+    if status_filter:
+        filters.append(status_filter)
+
+    source_filter = _build_source_filter(source)
+    if source_filter:
+        filters.append(source_filter)
+
     date_filter = _build_date_filter(date_from, date_to)
     if date_filter:
         filters.append(date_filter)
@@ -119,6 +209,116 @@ async def list_users(
     total = await query.count()
     users = await query.skip(skip).limit(limit).to_list()
     return UserListResponse(total=total, users=[_user_to_response(u) for u in users])
+
+
+# ── GET /users/sources — distinct source values for the filter dropdown ───────
+# NOTE: must stay above /users/{user_id} or FastAPI will treat it as an id.
+
+@router.get("/sources", response_model=UserSourcesResponse,
+            summary="List distinct user.source values",
+            dependencies=[Depends(verify_api_key)])
+@limiter.limit("60/minute")
+async def list_user_sources(request: Request):
+    db = _get_db()
+    values = await db["users"].distinct("source", {"is_admin": {"$ne": True}})
+    sources = sorted({str(v).strip() for v in values if v})
+    for known in KNOWN_SOURCES:
+        if known not in sources:
+            sources.append(known)
+    return UserSourcesResponse(sources=sources)
+
+
+# ── GET /users/app-users — users who can log in to this application ───────────
+
+@router.get("/app-users", response_model=AppUserListResponse,
+            summary="List application users (login enabled)",
+            dependencies=[Depends(verify_api_key)])
+@limiter.limit("30/minute")
+async def list_app_users(
+    request: Request,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    search: Optional[str] = Query(None),
+    status: Optional[str] = Query(
+        None, description="Filter by account status: Enabled or Disabled"),
+    source: Optional[str] = Query(None, description="Filter by upstream source"),
+    role: Optional[str] = Query(
+        None, description="Filter by role: admin or user"),
+):
+    """
+    Returns users holding credentials for this app — i.e. a password is set,
+    so they can authenticate. Passwords themselves are never returned.
+    """
+    db = _get_db()
+
+    has_password = {"password": {"$exists": True, "$nin": [None, "", b""]}}
+    filters = [has_password]
+
+    if search:
+        for term in search.strip().split():
+            filters.append({"$or": [
+                {"email":       {"$regex": term, "$options": "i"}},
+                {"first_name":  {"$regex": term, "$options": "i"}},
+                {"last_name":   {"$regex": term, "$options": "i"}},
+                {"phone":       {"$regex": term, "$options": "i"}},
+                {"designation": {"$regex": term, "$options": "i"}},
+            ]})
+
+    status_filter = _build_status_filter(status)
+    if status_filter:
+        filters.append(status_filter)
+
+    source_filter = _build_source_filter(source)
+    if source_filter:
+        filters.append(source_filter)
+
+    if role:
+        role_value = role.strip().lower()
+        if role_value == "admin":
+            filters.append({"is_admin": True})
+        elif role_value in ("user", "non-admin", "staff"):
+            filters.append({"is_admin": {"$ne": True}})
+        else:
+            raise HTTPException(
+                status_code=422, detail="Invalid role. Use 'admin' or 'user'")
+
+    mongo_filter = {"$and": filters} if len(filters) > 1 else filters[0]
+
+    # Never project the password hash out of Mongo.
+    projection = {
+        "email": 1, "first_name": 1, "last_name": 1, "phone": 1,
+        "is_admin": 1, "status": 1, "designation": 1, "source": 1,
+        "xn_user_id": 1, "created_at": 1,
+    }
+
+    total = await db["users"].count_documents(mongo_filter)
+    cursor = (db["users"].find(mongo_filter, projection)
+              .sort("created_at", 1).skip(skip).limit(limit))
+    docs = await cursor.to_list(limit)
+
+    users = []
+    for d in docs:
+        full_name = " ".join(filter(None, [
+            d.get("first_name"), d.get("last_name")])).strip() or "—"
+        user_status = d.get("status")
+        users.append(AppUserResponse(
+            id=str(d["_id"]),
+            email=d.get("email"),
+            first_name=d.get("first_name"),
+            last_name=d.get("last_name"),
+            full_name=full_name,
+            phone=d.get("phone"),
+            is_admin=bool(d.get("is_admin")),
+            status=user_status,
+            designation=d.get("designation"),
+            source=d.get("source"),
+            xn_user_id=d.get("xn_user_id"),
+            # Credentials exist, and the account isn't switched off.
+            login_enabled=(user_status or "").strip().lower() != "disabled",
+            created_at=_coerce_datetime(d.get("created_at")),
+        ))
+
+    return AppUserListResponse(total=total, users=users)
 
 
 # ── GET single ────────────────────────────────────────────────────────────────

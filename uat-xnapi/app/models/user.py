@@ -25,6 +25,8 @@ class User(Document):
     xn_user_id: Optional[str] = None
     designation: Optional[str] = None
     tags: Optional[list] = []
+    # Where the record came from upstream — e.g. "recruitment", "recruitment/staff"
+    source: Optional[str] = None
 
     # ── Timestamps ────────────────────────────────────────────────────────────
     created_at: Optional[datetime] = Field(default_factory=lambda: datetime.now(timezone.utc))

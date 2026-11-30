@@ -101,6 +101,8 @@ export const shiftsApi = {
 export const usersApi = {
   // signal is an AbortController.signal — cancels the request if a new one starts
   list:             (params, signal) => usersClient.get('/users/', { params, signal }),
+  sources:          ()               => usersClient.get('/users/sources'),
+  appUsers:         (params, signal) => usersClient.get('/users/app-users', { params, signal }),
   get:              (id)             => usersClient.get(`/users/${id}`),
   update:           (id, data)       => usersClient.patch(`/users/${id}`, data),
   delete:           (id)             => usersClient.delete(`/users/${id}`),

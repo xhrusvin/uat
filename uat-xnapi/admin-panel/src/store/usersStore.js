@@ -8,6 +8,9 @@ export const useUsersStore = create((set) => ({
   page: 1,
   perPage: 20,
   search: '',
+  status: '',
+  source: '',
+  sources: [],
   dateFrom: '',
   dateTo: '',
   listLoading: false,
@@ -20,8 +23,12 @@ export const useUsersStore = create((set) => ({
   setPage:    (page)    => set({ page }),
   setPerPage: (perPage) => set({ perPage, page: 1 }),
   setSearch:  (search)  => set({ search, page: 1 }),
+  setStatus:  (status)  => set({ status, page: 1 }),
+  setSource:  (source)  => set({ source, page: 1 }),
+  setSources: (sources) => set({ sources }),
   setDateRange: (dateFrom, dateTo) => set({ dateFrom, dateTo, page: 1 }),
-  clearFilters: () => set({ search: '', dateFrom: '', dateTo: '', page: 1 }),
+  clearFilters: () =>
+    set({ search: '', status: '', source: '', dateFrom: '', dateTo: '', page: 1 }),
 
   // ── Loading state setters (called by the component) ───────────────────────
   setListLoading: (v) => set({ listLoading: v }),

@@ -32,10 +32,14 @@ function getParams(overrides = {}) {
   const page    = overrides.page    ?? s.page
   const perPage = overrides.perPage ?? s.perPage
   const search  = overrides.search  ?? s.search
+  const status   = overrides.status   ?? s.status
+  const source   = overrides.source   ?? s.source
   const dateFrom = overrides.dateFrom ?? s.dateFrom
   const dateTo   = overrides.dateTo   ?? s.dateTo
   const params = { skip: (page - 1) * perPage, limit: perPage }
   if (search)   params.search    = search
+  if (status)   params.status    = status
+  if (source)   params.source    = source
   if (dateFrom) params.date_from = dateFrom
   if (dateTo)   params.date_to   = dateTo
   return params
@@ -78,6 +82,29 @@ export const usersService = {
     scheduleSearch(getParams({ search, page: 1 }))
   },
 
+  // Status — Enabled / Disabled — fires immediately
+  setStatus(status) {
+    useUsersStore.getState().setStatus(status)
+    execute(getParams({ status, page: 1 }))
+  },
+
+  // Source — recruitment / recruitment/staff — fires immediately
+  setSource(source) {
+    useUsersStore.getState().setSource(source)
+    execute(getParams({ source, page: 1 }))
+  },
+
+  // Distinct source values for the dropdown — called once on mount
+  async loadSources() {
+    try {
+      const { data } = await usersApi.sources()
+      useUsersStore.getState().setSources(data.sources || [])
+    } catch {
+      // Fall back to the two known values if the endpoint is unavailable
+      useUsersStore.getState().setSources(['recruitment', 'recruitment/staff'])
+    }
+  },
+
   // Date range — fires immediately
   setDateRange(dateFrom, dateTo) {
     useUsersStore.getState().setDateRange(dateFrom, dateTo)
@@ -86,7 +113,9 @@ export const usersService = {
 
   clearFilters() {
     useUsersStore.getState().clearFilters()
-    execute(getParams({ search: '', dateFrom: '', dateTo: '', page: 1 }))
+    execute(getParams({
+      search: '', status: '', source: '', dateFrom: '', dateTo: '', page: 1,
+    }))
   },
 
   async fetchUser(id) {
