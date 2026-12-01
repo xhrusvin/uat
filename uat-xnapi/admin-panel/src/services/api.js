@@ -113,6 +113,11 @@ export const usersApi = {
 
 export const promptsApi = {
   list:   (body)     => usersClient.post('/prompts/', body),
+  byDocumentType: (documentTypeName, name) =>
+    usersClient.post('/prompts/by-document-type', {
+      document_type_name: documentTypeName,
+      name: name || null,
+    }),
   create: (data)     => usersClient.post('/prompts/create', data),
   update: (id, data) => usersClient.patch(`/prompts/${id}`, data),
   delete: (id)       => usersClient.delete(`/prompts/${id}`),

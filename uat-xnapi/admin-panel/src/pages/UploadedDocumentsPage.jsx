@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { usersApi, recruitmentsApi } from '../services/api'
+import { usersApi, recruitmentsApi, promptsApi } from '../services/api'
 
 function timeAgo(ts) {
   if (!ts) return '—'
@@ -37,11 +37,157 @@ function StatusBadge({ status }) {
   return <span className={`px-2 py-0.5 rounded-full text-xs font-medium capitalize ${cls}`}>{label}</span>
 }
 
+// A document counts as rejected when the AI said so, or when the portal
+// status itself is a rejected state.
+function isRejected(d) {
+  if (d?.ai_status === false) return true
+  return /reject|fail/i.test(d?.status || '')
+}
+
+function rejectReasonOf(d) {
+  return d?.reject_reason || (d?.ai_status === false ? d?.ai_reason : null) || null
+}
+
+// ── Prompt modal ──────────────────────────────────────────────────────────────
+function PromptModal({ documentTypeName, staffName, onClose }) {
+  const [res, setRes]         = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError]     = useState(null)
+  const [copied, setCopied]   = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      setLoading(true)
+      setError(null)
+      try {
+        const r = await promptsApi.byDocumentType(documentTypeName, staffName)
+        if (cancelled) return
+        if (r.data?.success === false) setError(r.data.message || 'Failed to load prompt')
+        else setRes(r.data)
+      } catch {
+        if (!cancelled) setError('Failed to load prompt')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    load()
+    return () => { cancelled = true }
+  }, [documentTypeName, staffName])
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  const prompt = res?.data
+  const text   = res?.resolved_prompt || prompt?.prompt_text || ''
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch { /* clipboard unavailable */ }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50"
+         onClick={(e) => { e.stopPropagation(); onClose() }}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col"
+           onClick={(e) => e.stopPropagation()}>
+
+        <div className="flex items-start justify-between px-6 py-4 border-b border-gray-100">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">AI Check Prompt</h2>
+            <p className="text-xs text-gray-400 mt-0.5">{documentTypeName || '—'}</p>
+          </div>
+          <button onClick={onClose}
+            className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          {loading && <div className="py-12 text-center text-gray-400 text-sm">Loading prompt…</div>}
+
+          {!loading && error && (
+            <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
+              {error}
+            </div>
+          )}
+
+          {!loading && !error && (
+            <>
+              {res?.matched === false && (
+                <div className="mb-4 px-4 py-3 bg-yellow-50 border border-yellow-200 rounded-lg text-xs text-yellow-800">
+                  No prompt is configured for this document type. The validator fell back to its
+                  default prompt, shown below.
+                </div>
+              )}
+
+              {prompt && (
+                <div className="grid grid-cols-3 gap-4 pb-4 mb-4 border-b border-gray-100 text-xs">
+                  <div>
+                    <p className="font-medium text-gray-400 uppercase tracking-wide mb-1">Type code</p>
+                    <p className="text-gray-900 font-medium">{prompt.document_type_code || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="font-medium text-gray-400 uppercase tracking-wide mb-1">Version</p>
+                    <p className="text-gray-900">v{prompt.version ?? 1}</p>
+                  </div>
+                  <div>
+                    <p className="font-medium text-gray-400 uppercase tracking-wide mb-1">Level</p>
+                    <p className="text-gray-900">{prompt.level ?? '—'}</p>
+                  </div>
+                  <div>
+                    <p className="font-medium text-gray-400 uppercase tracking-wide mb-1">Active</p>
+                    <p className={prompt.is_active ? 'text-green-700' : 'text-gray-500'}>
+                      {prompt.is_active ? 'Yes' : 'No'}
+                    </p>
+                  </div>
+                  <div className="col-span-2">
+                    <p className="font-medium text-gray-400 uppercase tracking-wide mb-1">Last updated</p>
+                    <p className="text-gray-700">{formatDate(prompt.updated_at) || '—'}</p>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between mb-2">
+                <p className="text-xs font-medium text-gray-400 uppercase tracking-wide">Prompt sent to AI</p>
+                <button onClick={copy}
+                  className="text-xs font-medium text-gray-500 hover:text-gray-900 px-2 py-1 rounded hover:bg-gray-100">
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <pre className="text-xs text-gray-800 bg-gray-50 border border-gray-200 rounded-lg p-4
+                              whitespace-pre-wrap break-words font-mono leading-relaxed">
+                {text || '—'}
+              </pre>
+            </>
+          )}
+        </div>
+
+        <div className="px-6 py-3 border-t border-gray-100 flex justify-end">
+          <button onClick={onClose}
+            className="px-4 py-2 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-100">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ── Document details modal ────────────────────────────────────────────────────
 function DocumentDetailsModal({ row, onClose }) {
   const [data, setData]       = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState(null)
+  const [promptFor, setPromptFor] = useState(null)
 
   useEffect(() => {
     let cancelled = false
@@ -68,10 +214,11 @@ function DocumentDetailsModal({ row, onClose }) {
   }, [row.user_id, row.document_id])
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    // When the prompt modal is open it owns Escape, so this one stays shut.
+    const onKey = (e) => { if (e.key === 'Escape' && !promptFor) onClose() }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, promptFor])
 
   const documents = data?.documents || []
 
@@ -162,19 +309,63 @@ function DocumentDetailsModal({ row, onClose }) {
                         </div>
                       </div>
 
-                      {d.url ? (
-                        <a href={d.url} target="_blank" rel="noopener noreferrer"
-                           className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
-                           style={{ backgroundColor: '#1e7a38' }}>
-                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
-                          </svg>
-                          View Document
-                        </a>
-                      ) : (
-                        <span className="text-xs text-gray-400">No document URL available</span>
+                      {/* AI rejection reason */}
+                      {isRejected(d) && (
+                        <div className="mb-3 px-3 py-2.5 bg-red-50 border border-red-200 rounded-lg">
+                          <div className="flex items-start gap-2">
+                            <svg className="w-4 h-4 text-red-500 shrink-0 mt-0.5" fill="none"
+                                 stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                    d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                            </svg>
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-red-800 mb-0.5">
+                                {d.ai_status === false ? 'Rejected by AI check' : 'Rejected'}
+                              </p>
+                              <p className="text-xs text-red-700 break-words">
+                                {rejectReasonOf(d) || 'No reason recorded'}
+                              </p>
+                              {d.ai_checked_at && (
+                                <p className="text-[11px] text-red-500/80 mt-1">
+                                  Checked {formatDate(d.ai_checked_at)}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
                       )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {d.url ? (
+                          <a href={d.url} target="_blank" rel="noopener noreferrer"
+                             className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
+                             style={{ backgroundColor: '#1e7a38' }}>
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+                            </svg>
+                            View Document
+                          </a>
+                        ) : (
+                          <span className="text-xs text-gray-400">No document URL available</span>
+                        )}
+
+                        <button
+                          onClick={() => setPromptFor(d)}
+                          disabled={!d.document_type_name}
+                          title={d.document_type_name
+                            ? 'View the prompt used for the AI check'
+                            : 'No document type on this record'}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium
+                                     border border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-gray-900
+                                     disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                  d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                          </svg>
+                          View Prompt
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -191,6 +382,14 @@ function DocumentDetailsModal({ row, onClose }) {
           </button>
         </div>
       </div>
+
+      {promptFor && (
+        <PromptModal
+          documentTypeName={promptFor.document_type_name}
+          staffName={data?.name || row.name}
+          onClose={() => setPromptFor(null)}
+        />
+      )}
     </div>
   )
 }
