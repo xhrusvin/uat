@@ -626,7 +626,7 @@ async def add_staff_to_group_pool(request: Request, payload: GroupPoolAddRequest
         if channel not in ("SMS"):
             raise HTTPException(
                 status_code=422,
-                detail="channel must be SMS. WhatsApp, Email and Phone temporarily disabled",
+                detail="channel must be Email or SMS. WhatsApp, Email, and Phone temporarily disabled",
             )
     elif is_update == 1:
         # Prefer the channel of a user that is staying in the pool, else any
@@ -643,7 +643,7 @@ async def add_staff_to_group_pool(request: Request, payload: GroupPoolAddRequest
     else:
         raise HTTPException(
             status_code=422,
-            detail="channel is required and must be SMS. WhatsApp, Email and Phone temporarily disabled",
+            detail="channel is required and must be Email or SMS. WhatsApp, Email, and Phone temporarily disabled",
         )
 
     # ── is_update = 1 → drop every pool member that is not in user_ids ────────
