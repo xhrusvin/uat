@@ -59,6 +59,63 @@ _MAX_SCAN = 5000
 # Mongo-side time limit (ms) for the heavy list queries
 _MONGO_MAX_TIME_MS = 20000
 
+# Strict availability gating.
+# The upstream /ai/shifts/available-staff-list is the ONLY source of candidates
+# for /list and /list-multi. When True:
+#   * an empty upstream list means "nobody is available" (0 rows), never "no filter"
+#   * an unreachable / non-200 upstream makes the endpoint fail with 502 instead
+#     of silently returning every Enabled user with a matching designation
+#   * a shift with no upstream shift_id fails with 502 for the same reason
+# Set to False only to restore the old best-effort behaviour.
+_UPSTREAM_REQUIRED = True
+
+
+def _xn_match_values(xn_ids) -> list:
+    """
+    Values to use in a users.xn_user_id $in clause.
+
+    Upstream always hands us ids as JSON values we stringify, but users.xn_user_id
+    has been seen stored as both a string and an int. Querying with only one type
+    silently matches nothing, so we send both forms of every id.
+    """
+    out: list = []
+    seen: set = set()
+    for raw in xn_ids:
+        s = str(raw).strip()
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        out.append(s)
+        try:
+            out.append(int(s))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _enforce_upstream(users: list, allowed: set, where: str) -> list:
+    """
+    Final guarantee: a user may appear in a response only if their xn_user_id is
+    in the upstream available-staff-list. The Mongo clause should already have
+    done this — anything dropped here is a bug or a data-type surprise, so it is
+    logged loudly rather than passed to the caller.
+    """
+    if not _UPSTREAM_REQUIRED:
+        return users
+    kept, dropped = [], []
+    for u in users:
+        xn = str(u.get("xn_user_id", "")).strip()
+        if xn and xn in allowed:
+            kept.append(u)
+        else:
+            dropped.append(str(u.get("_id")))
+    if dropped:
+        logger.error(
+            f"[{where}] dropped {len(dropped)} user(s) absent from available-staff-list: "
+            f"{dropped[:20]}"
+        )
+    return kept
+
 # Match shift user_type against users.designation_lc (indexed, lowercase)
 # instead of a case-insensitive regex on users.designation.
 # Turn ON only after:
@@ -255,8 +312,8 @@ async def add_users_to_shift_bulk(request: Request, payload: AddUsersToShiftRequ
 
     channel = (payload.channel or "Phone").strip()
     #if channel not in ("Phone", "WhatsApp", "Email", "SMS"):
-    if channel not in ("Email", "SMS"):
-         raise HTTPException(status_code=422, detail="channel must be Email or SMS. WhatsApp and Phone temporarily disabled")
+    if channel not in ("SMS"):
+         raise HTTPException(status_code=422, detail="channel must be SMS. WhatsApp, Email, and Phone temporarily disabled")
 
     # Mark all existing pool users as unselected first
     await db["shifts_pool"].update_many(
@@ -823,9 +880,10 @@ async def list_shift_users_paginated(request: Request, payload: ListShiftUsersRe
 
     xn_shift_id = target_shift.get("shift_id")
 
-    # ── Upstream available-staff-list ────────────────────────────────────────
+    # ── Upstream available-staff-list (authoritative candidate set) ──────────
     upstream_xn_ids:       list = []
     upstream_distance_map: dict = {}
+    upstream_ok:           bool = False
 
     if xn_shift_id:
         try:
@@ -843,13 +901,31 @@ async def list_shift_users_paginated(request: Request, payload: ListShiftUsersRe
                     headers=upstream_headers,
                 )
             if resp.status_code == 200:
+                upstream_ok = True
                 for s in (resp.json().get("data") or []):
                     xn_id = str(s.get("id", ""))
                     if xn_id:
                         upstream_xn_ids.append(xn_id)
                         upstream_distance_map[xn_id] = s.get("staff_shift_distance")
+            else:
+                logger.warning(
+                    f"[list] upstream available-staff-list status={resp.status_code} "
+                    f"shift={xn_shift_id}"
+                )
         except Exception as e:
             logger.warning(f"[list] upstream available-staff-list failed: {e}")
+
+    # Without a verified upstream list we cannot tell available staff from the
+    # rest of the collection, so we refuse rather than over-report.
+    if _UPSTREAM_REQUIRED and not upstream_ok:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Shift {payload.shift_id} has no upstream shift_id — cannot verify staff availability"
+                if not xn_shift_id else
+                "available-staff-list is unavailable — refusing to list unverified staff"
+            ),
+        )
 
     # ── Build the Mongo filter ───────────────────────────────────────────────
     # Collected as $and clauses so no later block can clobber an earlier $or.
@@ -861,8 +937,10 @@ async def list_shift_users_paginated(request: Request, payload: ListShiftUsersRe
         if shift_user_type:
             clauses.append(_designation_clause([shift_user_type]))
 
-    if upstream_xn_ids:
-        clauses.append({"xn_user_id": {"$in": upstream_xn_ids}})
+    # STRICT: candidates are exactly the upstream available-staff-list.
+    # An empty list means nobody is available — it must NOT mean "no filter".
+    if _UPSTREAM_REQUIRED or upstream_xn_ids:
+        clauses.append({"xn_user_id": {"$in": _xn_match_values(upstream_xn_ids)}})
 
     # Gender
     if payload.gender_multiple:
@@ -1148,6 +1226,10 @@ async def list_shift_users_paginated(request: Request, payload: ListShiftUsersRe
     # ══════════════════════════════════════════════════════════════════════════
     #  From here on we only ever touch `users` — the current page.
     # ══════════════════════════════════════════════════════════════════════════
+    _upstream_allowed = set(upstream_xn_ids)
+    _before = len(users)
+    users = _enforce_upstream(users, _upstream_allowed, "list")
+    filtered_total -= (_before - len(users))
     user_oids_page = [u["_id"] for u in users]
 
     # ── Requested staff ──────────────────────────────────────────────────────
@@ -1451,6 +1533,8 @@ async def list_shift_users_paginated(request: Request, payload: ListShiftUsersRe
         "success":             True,
         "total":               filtered_total,
         "db_total":            db_total,
+        "upstream_available":  len(upstream_xn_ids),
+        "upstream_ok":         upstream_ok,
         "scanned":             scanned,
         "scan_truncated":      scan_truncated,
         "exclusions_computed": len(_cache_writes),
@@ -1814,7 +1898,9 @@ def _http_client() -> httpx.AsyncClient:
     return _http
 
 
-async def _refresh_available_staff(xn_shift_id: str) -> list:
+async def _refresh_available_staff(xn_shift_id: str) -> tuple:
+    """Returns (ok, rows). ok=False means the list could not be verified —
+    an empty rows list with ok=True legitimately means 'nobody available'."""
     try:
         resp = await _http_client().post(
             f"{settings.SHIFT_URL.rstrip('/')}/ai/shifts/available-staff-list",
@@ -1830,26 +1916,27 @@ async def _refresh_available_staff(xn_shift_id: str) -> list:
             if len(_upstream_cache) > 500:
                 _upstream_cache.clear()
             _upstream_cache[xn_shift_id] = (time.monotonic(), rows)
-            return rows
+            return True, rows
+        logger.warning(f"[list-multi] upstream {xn_shift_id} status={resp.status_code}")
     except Exception as e:
         logger.warning(f"[list-multi] upstream {xn_shift_id}: {e}")
     finally:
         _upstream_refreshing.discard(xn_shift_id)
-    return []
+    return False, []
 
 
-async def _fetch_available_staff(xn_shift_id: str) -> list:
+async def _fetch_available_staff(xn_shift_id: str) -> tuple:
     hit = _upstream_cache.get(xn_shift_id)
     age = (time.monotonic() - hit[0]) if hit else None
     if hit and age < _UPSTREAM_FRESH:
-        return hit[1]
+        return True, hit[1]
     if hit and _UPSTREAM_STALE and age < _UPSTREAM_STALE:
         if xn_shift_id not in _upstream_refreshing:
             _upstream_refreshing.add(xn_shift_id)
             t = asyncio.create_task(_refresh_available_staff(xn_shift_id))
             _bg_tasks.add(t)
             t.add_done_callback(_bg_tasks.discard)
-        return hit[1]
+        return True, hit[1]
     return await _refresh_available_staff(xn_shift_id)
 
 
@@ -2101,12 +2188,15 @@ async def _resolve_group_oids(db, payload, shift_oids: list) -> list:
         {"shift_ids": {"$in": shift_oids}}, {"_id": 1})]
 
 
-async def _designation_breakdown(db, shift_user_types: list, upstream_ids: set):
+async def _designation_breakdown(db, shift_user_types: list, upstream_ids: set,
+                                 strict: bool = True):
     clauses: list = [{"status": "Enabled"}]
     if shift_user_types:
         clauses.append({"designation": {"$in": shift_user_types}})
-    if upstream_ids:
-        clauses.append({"xn_user_id": {"$in": list(upstream_ids)}})
+    # Strict: the breakdown counts only upstream-available staff, so the tab
+    # counts can never exceed what the list itself can return.
+    if strict or upstream_ids:
+        clauses.append({"xn_user_id": {"$in": _xn_match_values(upstream_ids)}})
     flt = clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
     rows, total = [], 0
@@ -2124,14 +2214,17 @@ async def _designation_breakdown(db, shift_user_types: list, upstream_ids: set):
     return rows, total
 
 
-async def _build_user_filter(db, payload, shift_user_types: list, upstream_ids: set) -> dict:
+async def _build_user_filter(db, payload, shift_user_types: list, upstream_ids: set,
+                             strict: bool = True) -> dict:
     clauses: list = [{"status": "Enabled"}]
 
     # shifts.user_type == users.designation (exact, case-insensitive)
     if not payload.user_type_multiple and shift_user_types:
         clauses.append(_designation_clause(shift_user_types))
-    if upstream_ids:
-        clauses.append({"xn_user_id": {"$in": list(upstream_ids)}})
+    # STRICT: candidates are exactly the union of the upstream available-staff
+    # lists. An empty union means nobody is available, not "no filter".
+    if strict or upstream_ids:
+        clauses.append({"xn_user_id": {"$in": _xn_match_values(upstream_ids)}})
 
     if payload.gender_multiple:
         g = [str(x).strip() for x in payload.gender_multiple if x]
@@ -2398,13 +2491,15 @@ async def list_shift_users_multi(request: Request, payload: ListMultiShiftUsersR
     xn_ids = [s["shift_id"] for s in shift_docs if s.get("shift_id")]
     upstream_xn_ids:       set  = set()
     upstream_distance_map: dict = {}
-    upstream_batches, client_coords, group_oids = await asyncio.gather(
+    upstream_results, client_coords, group_oids = await asyncio.gather(
         asyncio.gather(*[_fetch_available_staff(x) for x in xn_ids]),
         _client_coords_for(db, target_shift),
         _resolve_group_oids(db, payload, shift_oids),
     )
     _mark("upstream")
-    for batch in upstream_batches:
+    for ok, batch in upstream_results:
+        if not ok:
+            continue
         for s in batch:
             uid = str(s.get("id", ""))
             if uid:
@@ -2412,12 +2507,31 @@ async def list_shift_users_multi(request: Request, payload: ListMultiShiftUsersR
                 if s.get("staff_shift_distance") is not None:
                     upstream_distance_map[uid] = s["staff_shift_distance"]
 
-    user_filter = await _build_user_filter(db, payload, shift_user_types, upstream_xn_ids)
+    # Every shift must contribute a verified list, otherwise the union is
+    # incomplete and we would show staff nobody vouched for (or hide staff who
+    # are in fact available). Fail loudly instead.
+    _missing_xn = [str(s["_id"]) for s in shift_docs if not s.get("shift_id")]
+    _failed_xn  = [x for x, (ok, _) in zip(xn_ids, upstream_results) if not ok]
+    if _UPSTREAM_REQUIRED and (_missing_xn or _failed_xn):
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message":                "available-staff-list could not be verified "
+                                          "for every shift — refusing to list unverified staff",
+                "shifts_without_xn_id":   _missing_xn,
+                "upstream_failed_shifts": _failed_xn,
+            },
+        )
+
+    user_filter = await _build_user_filter(
+        db, payload, shift_user_types, upstream_xn_ids, strict=_UPSTREAM_REQUIRED
+    )
 
     # ── Independent lookups, concurrently ────────────────────────────────────
     db_total, (designation_list, designation_total) = await asyncio.gather(
         db["users"].count_documents(user_filter, maxTimeMS=_MONGO_MAX_TIME_MS),
-        _designation_breakdown(db, shift_user_types, upstream_xn_ids),
+        _designation_breakdown(db, shift_user_types, upstream_xn_ids,
+                               strict=_UPSTREAM_REQUIRED),
     )
     _mark("counts")
     client_location = ({"latitude": client_coords[0], "longitude": client_coords[1]}
@@ -2597,6 +2711,11 @@ async def list_shift_users_multi(request: Request, payload: ListMultiShiftUsersR
 
     _mark("select")
 
+    # Final guarantee: nothing outside the upstream available-staff-list ships.
+    _before = len(users)
+    users = _enforce_upstream(users, upstream_xn_ids, "list-multi")
+    filtered_total -= (_before - len(users))
+
     # ── Page-only enrichment, all concurrent ─────────────────────────────────
     user_oids_page = [u["_id"] for u in users]
 
@@ -2656,6 +2775,7 @@ async def list_shift_users_multi(request: Request, payload: ListMultiShiftUsersR
         "total":               designation_total,
         "db_total":            db_total,
         "filtered_total":      filtered_total,
+        "upstream_available":  len(upstream_xn_ids),
         "scanned":             scanned,
         "scan_truncated":      scan_truncated,
         "exclusions_computed": len(cache_writes),
