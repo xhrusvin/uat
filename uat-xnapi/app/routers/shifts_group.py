@@ -42,6 +42,7 @@ class ShiftGroupCreate(BaseModel):
     name:        Optional[str] = None
     shift_ids:   list          = []   # list of shifts._id strings
 
+MAX_SHIFTS_PER_REQUEST = 8
 
 class AddShiftsRequest(BaseModel):
     group_id:   Optional[str] = None  # if omitted, a new group is created
@@ -442,6 +443,13 @@ async def add_shifts_to_group(request: Request, payload: AddShiftsRequest):
     if not shift_oids:
         raise HTTPException(status_code=400, detail="No valid shift_ids provided")
 
+    if len(shift_oids) > MAX_SHIFTS_PER_REQUEST:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Maximum {MAX_SHIFTS_PER_REQUEST} shifts allowed at a time. "
+                   f"You sent {len(shift_oids)}.",
+        )
+
     # ── Create new group if group_id not provided ─────────────────────────────
     if not payload.group_id:
         doc = {
@@ -623,10 +631,11 @@ async def add_staff_to_group_pool(request: Request, payload: GroupPoolAddRequest
     channel = payload.channel or None
     if channel:
         #if channel not in ("Phone", "WhatsApp", "Email", "SMS"):
-        if channel not in ("SMS"):
+        if channel not in ("Email"):
             raise HTTPException(
                 status_code=422,
-                detail="channel must be Email or SMS. WhatsApp, Email, and Phone temporarily disabled",
+                #detail="Temporarily disabled",
+                detail="Channel must be Email. WhatsApp, SMS, and Phone temporarily disabled",
             )
     elif is_update == 1:
         # Prefer the channel of a user that is staying in the pool, else any
@@ -643,7 +652,8 @@ async def add_staff_to_group_pool(request: Request, payload: GroupPoolAddRequest
     else:
         raise HTTPException(
             status_code=422,
-            detail="channel is required and must be Email or SMS. WhatsApp, Email, and Phone temporarily disabled",
+            #detail="Temporarily disabled",
+            detail="Channel is required and must be Email. WhatsApp, SMS, and Phone temporarily disabled",
         )
 
     # ── is_update = 1 → drop every pool member that is not in user_ids ────────

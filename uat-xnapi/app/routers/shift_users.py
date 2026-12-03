@@ -312,8 +312,9 @@ async def add_users_to_shift_bulk(request: Request, payload: AddUsersToShiftRequ
 
     channel = (payload.channel or "Phone").strip()
     #if channel not in ("Phone", "WhatsApp", "Email", "SMS"):
-    if channel not in ("SMS"):
-         raise HTTPException(status_code=422, detail="channel must be SMS. WhatsApp, Email, and Phone temporarily disabled")
+    if channel not in ("Email"):
+         #raise HTTPException(status_code=422, detail="Temporarily disabled")
+         raise HTTPException(status_code=422, detail="channel must be Email. WhatsApp, SMS, and Phone temporarily disabled")
 
     # Mark all existing pool users as unselected first
     await db["shifts_pool"].update_many(
