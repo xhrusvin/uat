@@ -7,10 +7,26 @@ import UserDrawer from '../components/UserDrawer'
 import DateRangePicker from '../components/DateRangePicker'
 
 function StatusBadge({ status }) {
-  const cls = status?.toLowerCase() === 'enabled'  ? 'badge-enabled'
-    : status?.toLowerCase() === 'disabled' ? 'badge-disabled'
-    : 'badge-default'
-  return <span className={cls}>{status || '—'}</span>
+  const cls = status?.toLowerCase() === 'enabled' ? 'badge-enabled' : 'badge-disabled'
+  return <span className={cls}>{status || 'Disabled'}</span>
+}
+
+function StatusToggle({ status, busy, onToggle }) {
+  const enabled = status?.toLowerCase() === 'enabled'
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={enabled}
+      disabled={busy}
+      onClick={(e) => { e.stopPropagation(); onToggle(enabled ? 'Disabled' : 'Enabled') }}
+      title={enabled ? 'Click to disable' : 'Click to enable'}
+      className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+        enabled ? 'bg-green-600' : 'bg-gray-300'}`}>
+      <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+        enabled ? 'translate-x-4' : 'translate-x-0.5'}`} />
+    </button>
+  )
 }
 
 function Avatar({ user }) {
@@ -89,6 +105,17 @@ export default function UsersPage() {
   const [deleting, setDeleting]         = useState(false)
   const [deleteError, setDeleteError]   = useState(null)
   const [clearingCacheId, setClearingCacheId] = useState(null)
+  const [togglingId, setTogglingId]     = useState(null)
+
+  const handleToggleStatus = async (userId, newStatus) => {
+    setTogglingId(userId)
+    const res = await usersService.toggleStatus(userId, newStatus)
+    setTogglingId(null)
+    if (!res.success) {
+      setDeleteError(res.error)
+      setTimeout(() => setDeleteError(null), 4000)
+    }
+  }
 
   const handleClearCache = async (e, userId) => {
     e.stopPropagation()
@@ -337,7 +364,13 @@ export default function UsersPage() {
                         ? <span className="px-1.5 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-700 whitespace-nowrap">{u.source}</span>
                         : <span className="text-gray-400 text-xs">—</span>}
                     </td>
-                    <td className="px-5 py-3.5 cursor-pointer" onClick={() => setSelectedId(u.id)}><StatusBadge status={u.status} /></td>
+                    <td className="px-5 py-3.5">
+                      <div className="flex items-center gap-2">
+                        <StatusToggle status={u.status} busy={togglingId === u.id}
+                          onToggle={(st) => handleToggleStatus(u.id, st)} />
+                        <StatusBadge status={u.status} />
+                      </div>
+                    </td>
                     <td className="px-5 py-3.5 text-gray-400 text-xs cursor-pointer" onClick={() => setSelectedId(u.id)}>
                       {u.created_at ? new Date(u.created_at).toLocaleDateString('en-GB', {
                         day: '2-digit', month: 'short', year: 'numeric'

@@ -129,6 +129,16 @@ export const usersService = {
     }
   },
 
+  async toggleStatus(id, status) {
+    try {
+      const { data } = await usersApi.updateStatus(id, status)
+      useUsersStore.getState().patchUserInList(id, { status: data.status })
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: err.response?.data?.detail || 'Failed to update status' }
+    }
+  },
+
   async updateUser(id, payload) {
     useUsersStore.getState().setSaving(true)
     try {

@@ -48,4 +48,11 @@ export const useUsersStore = create((set) => ({
       users: s.users.map((u) => (u.id === id ? data : u)),
     })),
   setSaving: (v) => set({ saving: v }),
+
+  // Merge partial fields into one row (and the open drawer) without a refetch
+  patchUserInList: (id, patch) =>
+    set((s) => ({
+      users: s.users.map((u) => (u.id === id ? { ...u, ...patch } : u)),
+      selectedUser: s.selectedUser?.id === id ? { ...s.selectedUser, ...patch } : s.selectedUser,
+    })),
 }))

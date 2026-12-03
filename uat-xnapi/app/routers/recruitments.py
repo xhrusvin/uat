@@ -29,74 +29,6 @@ def _get_db():
     return _client[settings.MONGODB_DB]
 
 
-def _first_nonempty(*values) -> Optional[str]:
-    """Return the first value that is a non-empty string, else None."""
-    for v in values:
-        if v is None:
-            continue
-        s = str(v).strip()
-        if s:
-            return s
-    return None
-
-
-async def _attach_ai_results(staff_id: str, results: list) -> None:
-    """
-    Fill ai_status / ai_reason / level on each document from documents_new.
-
-    documents_new is written by the AI validation job, one record per
-    (user_id, document_id), and holds the model verdict:
-        ai_status  -> True when the document passed validation
-        ai_reason  -> failed_reason from the model when it did not
-        level      -> level copied from the matched prompt
-    Lookup is by xn_user_id so no users lookup is needed. Failures here are
-    non-fatal: the upstream document list is still returned without AI data.
-    """
-    if not results:
-        return
-
-    doc_ids = [r["document_id"] for r in results if r.get("document_id")]
-    if not doc_ids:
-        return
-
-    try:
-        db = _get_db()
-        ai_map: dict = {}
-        async for rec in db["documents_new"].find(
-            {
-                "xn_user_id":  staff_id,
-                "document_id": {"$in": doc_ids},
-            },
-            {
-                "document_id": 1, "ai_status": 1, "ai_reason": 1,
-                "level": 1, "ai_attempted": 1, "synced_at": 1,
-            },
-        ):
-            ai_map[str(rec.get("document_id") or "")] = rec
-
-        for r in results:
-            rec = ai_map.get(r["document_id"])
-            if not rec:
-                continue
-
-            ai_status = rec.get("ai_status")
-            ai_reason = _first_nonempty(rec.get("ai_reason"))
-            synced    = rec.get("synced_at")
-
-            r["ai_status"]     = ai_status
-            r["ai_reason"]     = ai_reason
-            r["ai_checked"]    = bool(rec.get("ai_attempted"))
-            r["level"]         = rec.get("level")
-            r["ai_checked_at"] = synced.isoformat() if synced and hasattr(synced, "isoformat") else None
-
-            # The AI reason is the authoritative rejection reason when the
-            # model rejected the document and upstream gave us nothing.
-            if not r.get("reject_reason") and ai_status is False and ai_reason:
-                r["reject_reason"] = ai_reason
-    except Exception as e:
-        logger.warning(f"user-document-list: could not merge AI results for {staff_id}: {e}")
-
-
 def _map_user_fields(data: dict, now: datetime) -> dict:
     doc: dict = {"updated_at": now, "synced_at": now}
 
@@ -159,7 +91,8 @@ async def _upsert_user(xn_user_id: str, update_doc: dict, now: datetime) -> dict
             "xn_user_id":       xn_user_id,
             "is_admin":         False,
             "is_active":        True,
-            # "call_sent":                       1,
+            #"call_sent":        1,
+            #"status":           "Enabled",
             # "garda_email_sent":                1,
             # "follow_up_sent":                  1,
             # "onboarded":                       0,
@@ -367,27 +300,7 @@ async def user_document_list(request: Request, payload: UserDocumentListRequest)
                 "status":                 d.get("status"),
                 "expiry_date":            d.get("expiry_date"),
                 "updated_at":             d.get("updated_at"),
-                # Rejection reason as reported by the upstream portal
-                "reject_reason":          _first_nonempty(
-                    d.get("reject_reason"),
-                    d.get("rejected_reason"),
-                    d.get("rejection_reason"),
-                    d.get("failed_reason"),
-                    d.get("reason"),
-                ),
-                # Filled in below from the local AI validation results
-                "ai_status":              None,
-                "ai_reason":              None,
-                "ai_checked":             False,
-                "level":                  None,
-                "ai_checked_at":          None,
             })
-
-        # ── Merge local AI validation results (documents_new) ──────────────
-        # validate_document stores one record per document with ai_status /
-        # ai_reason, keyed by xn_user_id + document_id. When the AI rejected a
-        # document, ai_reason carries the failed_reason returned by the model.
-        await _attach_ai_results(staff_id, results)
 
         logger.info(
             f"user-document-list: staff_id={staff_id} "

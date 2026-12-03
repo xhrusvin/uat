@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, EmailStr, Field
 
@@ -23,6 +23,11 @@ class UserUpdate(BaseModel):
     designation:         Optional[str]  = Field(None, description="User job designation/role")
     consumed_hours:      Optional[str]  = None
     work_permit_exemption: Optional[bool] = None
+
+
+class UserStatusUpdate(BaseModel):
+    status: Literal["Enabled", "Disabled"] = Field(
+        ..., description="New account status: Enabled or Disabled")
 
 
 class UserResponse(BaseModel):

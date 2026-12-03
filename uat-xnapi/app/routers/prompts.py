@@ -1,5 +1,4 @@
 import logging
-import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -92,61 +91,6 @@ async def create_prompt(request: Request, payload: PromptCreate):
     result = await db["prompts"].insert_one(doc)
     doc["_id"] = result.inserted_id
     return {"success": True, "message": "Prompt created", "data": _serialize(doc)}
-
-
-class PromptByDocumentTypeRequest(BaseModel):
-    document_type_name: str
-    name:               Optional[str] = None  # staff name, for the resolved preview
-
-
-# Fallback used by the AI validation job when no prompt matches the document type
-DEFAULT_PROMPT_TEXT = "Analise and find document name"
-
-
-@router.post(
-    "/by-document-type",
-    summary="Resolve the prompt used to AI-check a document type",
-    dependencies=[Depends(verify_api_key)],
-)
-@limiter.limit("60/minute")
-async def prompt_by_document_type(request: Request, payload: PromptByDocumentTypeRequest):
-    """
-    Mirrors the lookup the AI validation job performs: it matches the
-    document's document_type_name against prompts.document_type_code with a
-    case-insensitive regex, then appends the staff name and the run timestamp
-    to the stored prompt_text before sending it to the model.
-    """
-    db   = _get_db()
-    name = (payload.document_type_name or "").strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="document_type_name is required")
-
-    doc = await db["prompts"].find_one(
-        {"document_type_code": {"$regex": re.escape(name), "$options": "i"}}
-    )
-
-    if doc:
-        prompt = _serialize(doc)
-        base   = prompt["prompt_text"] or DEFAULT_PROMPT_TEXT
-        matched = True
-    else:
-        prompt  = None
-        base    = DEFAULT_PROMPT_TEXT
-        matched = False
-
-    # Same composition as the validation job, so the preview is what the model saw
-    staff_name = (payload.name or "").strip() or "<staff name>"
-    resolved   = f"{base}\n\nName : {staff_name}\nDate and time now : <run timestamp>"
-
-    return {
-        "success":            True,
-        "matched":            matched,
-        "document_type_name": name,
-        "data":               prompt,
-        "resolved_prompt":    resolved,
-        "message":            "Prompt resolved" if matched
-                              else "No prompt configured for this document type — default prompt used",
-    }
 
 
 @router.get("/{prompt_id}", summary="Get a prompt by ID", dependencies=[Depends(verify_api_key)])

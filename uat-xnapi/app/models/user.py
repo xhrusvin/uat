@@ -19,7 +19,8 @@ class User(Document):
 
     # ── Roles / Status ────────────────────────────────────────────────────────
     is_admin: bool = False
-    status: Optional[str] = "Enabled"
+    # Missing/empty status is treated as "Disabled" (see users router)
+    status: Optional[str] = None
 
     # ── XpressHealth portal fields ────────────────────────────────────────────
     xn_user_id: Optional[str] = None

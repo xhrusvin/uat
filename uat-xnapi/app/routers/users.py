@@ -16,6 +16,7 @@ from app.schemas.user import (
     UserListResponse,
     UserResponse,
     UserSourcesResponse,
+    UserStatusUpdate,
     UserUpdate,
 )
 
@@ -29,6 +30,11 @@ def _get_db():
     return _client[settings.MONGODB_DB]
 
 
+def _effective_status(value) -> str:
+    """A missing / empty / unknown status means the account is Disabled."""
+    return "Enabled" if (value or "").strip().lower() == "enabled" else "Disabled"
+
+
 def _user_to_response(user: User) -> UserResponse:
     return UserResponse(
         id=str(user.id),
@@ -38,7 +44,7 @@ def _user_to_response(user: User) -> UserResponse:
         full_name=user.full_name,
         phone=user.phone,
         is_admin=user.is_admin,
-        status=user.status,
+        status=_effective_status(user.status),
         xn_user_id=user.xn_user_id,
         designation=user.designation,
         created_at=user.created_at,
@@ -84,7 +90,16 @@ def _build_status_filter(status: Optional[str]) -> dict:
             status_code=422,
             detail="Invalid status. Use 'Enabled' or 'Disabled'",
         )
-    return {"status": _exact_ci(status)}
+    if status.strip().lower() == "enabled":
+        return {"status": _exact_ci("enabled")}
+    # Disabled = explicitly disabled OR no usable status at all
+    return {"$or": [
+        {"status": _exact_ci("disabled")},
+        {"status": {"$exists": False}},
+        {"status": None},
+        {"status": ""},
+        {"status": {"$not": {"$regex": "^enabled$", "$options": "i"}}},
+    ]}
 
 
 def _build_source_filter(source: Optional[str]) -> dict:
@@ -300,7 +315,7 @@ async def list_app_users(
     for d in docs:
         full_name = " ".join(filter(None, [
             d.get("first_name"), d.get("last_name")])).strip() or "—"
-        user_status = d.get("status")
+        user_status = _effective_status(d.get("status"))
         users.append(AppUserResponse(
             id=str(d["_id"]),
             email=d.get("email"),
@@ -314,7 +329,7 @@ async def list_app_users(
             source=d.get("source"),
             xn_user_id=d.get("xn_user_id"),
             # Credentials exist, and the account isn't switched off.
-            login_enabled=(user_status or "").strip().lower() != "disabled",
+            login_enabled=user_status == "Enabled",
             created_at=_coerce_datetime(d.get("created_at")),
         ))
 
@@ -372,6 +387,31 @@ async def update_user(request: Request, user_id: str, payload: UserUpdate):
         _db = _client[_settings.MONGODB_DB]
         await _db["users"].update_one({"_id": oid}, {"$set": extra})
 
+    user.updated_at = datetime.now(timezone.utc)
+    await user.save()
+    return _user_to_response(user)
+
+
+# ── PATCH status (enable / disable toggle) ────────────────────────────────────
+
+@router.patch("/{user_id}/status", response_model=UserResponse,
+              summary="Enable or disable a user",
+              dependencies=[Depends(verify_api_key)])
+@limiter.limit("30/minute")
+async def update_user_status(request: Request, user_id: str,
+                             payload: UserStatusUpdate):
+    """Sets users.status to 'Enabled' or 'Disabled'."""
+    from beanie import PydanticObjectId
+    try:
+        oid = PydanticObjectId(user_id)
+    except Exception:
+        raise HTTPException(status_code=422, detail="Invalid user ID")
+
+    user = await User.get(oid)
+    if not user or user.is_admin is True:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    user.status = payload.status
     user.updated_at = datetime.now(timezone.utc)
     await user.save()
     return _user_to_response(user)
