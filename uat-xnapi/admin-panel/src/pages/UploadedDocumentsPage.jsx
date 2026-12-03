@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { usersApi, recruitmentsApi } from '../services/api'
+import { usersApi, recruitmentsApi, promptsApi } from '../services/api'
 
 function timeAgo(ts) {
   if (!ts) return '—'
@@ -37,11 +37,89 @@ function StatusBadge({ status }) {
   return <span className={`px-2 py-0.5 rounded-full text-xs font-medium capitalize ${cls}`}>{label}</span>
 }
 
+// ── Prompt modal ──────────────────────────────────────────────────────────────
+function PromptModal({ docTypeName, onClose }) {
+  const [res, setRes]         = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError]     = useState(null)
+
+  useEffect(() => {
+    let cancelled = false
+    promptsApi.byDocumentType(docTypeName)
+      .then(({ data }) => { if (!cancelled) setRes(data) })
+      .catch((e) => { if (!cancelled) setError(e.response?.data?.detail || 'Failed to load prompt') })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [docTypeName])
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  const p = res?.data
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/40" onClick={onClose}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col"
+           onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between px-6 py-4 border-b border-gray-100">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">AI Prompt</h2>
+            <p className="text-xs text-gray-400 mt-0.5">Document type: {docTypeName}</p>
+          </div>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          {loading && <div className="py-10 text-center text-gray-400 text-sm">Loading prompt…</div>}
+          {!loading && error && (
+            <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">{error}</div>
+          )}
+          {!loading && !error && p && (
+            <>
+              <div className="flex flex-wrap gap-2 mb-4 text-xs">
+                {res.is_default && (
+                  <span className="px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-700 font-medium">
+                    No matching prompt — default used
+                  </span>
+                )}
+                {p.level != null && (
+                  <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-medium">Level {p.level}</span>
+                )}
+                {p.version != null && (
+                  <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 font-medium">v{p.version}</span>
+                )}
+                {p.is_active === false && (
+                  <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-600 font-medium">Inactive</span>
+                )}
+              </div>
+              <pre className="whitespace-pre-wrap break-words text-sm text-gray-800 bg-gray-50 border border-gray-200 rounded-lg p-4 font-sans">
+                {p.prompt_text}
+              </pre>
+              <p className="text-xs text-gray-400 mt-3">
+                At validation time the staff name and current date/time are appended to this text.
+              </p>
+            </>
+          )}
+        </div>
+        <div className="px-6 py-3 border-t border-gray-100 flex justify-end">
+          <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-100">Close</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ── Document details modal ────────────────────────────────────────────────────
 function DocumentDetailsModal({ row, onClose }) {
   const [data, setData]       = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState(null)
+  const [promptFor, setPromptFor] = useState(null)
 
   useEffect(() => {
     let cancelled = false
@@ -162,6 +240,7 @@ function DocumentDetailsModal({ row, onClose }) {
                         </div>
                       </div>
 
+                      <div className="flex flex-wrap items-center gap-2">
                       {d.url ? (
                         <a href={d.url} target="_blank" rel="noopener noreferrer"
                            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
@@ -175,6 +254,13 @@ function DocumentDetailsModal({ row, onClose }) {
                       ) : (
                         <span className="text-xs text-gray-400">No document URL available</span>
                       )}
+                      {d.document_type_name && (
+                        <button onClick={() => setPromptFor(d.document_type_name)}
+                          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border border-gray-200 text-gray-600 hover:bg-gray-50">
+                          Show Prompt
+                        </button>
+                      )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -191,8 +277,15 @@ function DocumentDetailsModal({ row, onClose }) {
           </button>
         </div>
       </div>
+      {promptFor && <PromptModal docTypeName={promptFor} onClose={() => setPromptFor(null)} />}
     </div>
   )
+}
+
+// AI rejected: status says so, or the AI ran and marked it invalid
+function isRejected(r) {
+  const st = (r.status || '').toLowerCase().replace(/[\s-]/g, '_')
+  return st === 'ai_rejected' || (r.ai_attempted && r.ai_status === false)
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────────
@@ -203,6 +296,7 @@ export default function UploadedDocumentsPage() {
   const [page, setPage]       = useState(1)
   const [total, setTotal]     = useState(0)
   const [selected, setSelected] = useState(null)
+  const [promptFor, setPromptFor] = useState(null)
   const perPage = 20
 
   const fetch = async (p = 1) => {
@@ -274,8 +368,25 @@ export default function UploadedDocumentsPage() {
                 <td className="px-4 py-3 text-gray-400 text-xs font-mono">{r.user_id}</td>
                 <td className="px-4 py-3 text-gray-400 text-xs font-mono">{r.document_id}</td>
                 <td className="px-4 py-3 text-gray-500 text-xs">{timeAgo(r.uploaded_at)}</td>
-                <td className="px-4 py-3"><StatusBadge status={r.status}/></td>
-                <td className="px-4 py-3 text-right">
+                <td className="px-4 py-3">
+                  <StatusBadge status={r.status}/>
+                  {isRejected(r) && (
+                    <p className="mt-1 text-xs text-red-600 max-w-xs break-words" title={r.ai_reason || ''}>
+                      <span className="font-medium">Reason: </span>
+                      {r.ai_reason || 'No reason recorded'}
+                    </p>
+                  )}
+                </td>
+                <td className="px-4 py-3 text-right whitespace-nowrap">
+                  <button
+                    onClick={() => setPromptFor(r.document_type_name)}
+                    disabled={!r.document_type_name}
+                    title={r.document_type_name ? 'Show the AI prompt for this document type' : 'Document type unknown — open View to see prompts'}
+                    className="mr-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium
+                               border border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-gray-900
+                               disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                    Prompt
+                  </button>
                   <button
                     onClick={() => setSelected(r)}
                     disabled={!r.user_id}
@@ -309,6 +420,7 @@ export default function UploadedDocumentsPage() {
         )}
       </div>
 
+      {promptFor && <PromptModal docTypeName={promptFor} onClose={() => setPromptFor(null)} />}
       {selected && (
         <DocumentDetailsModal row={selected} onClose={() => setSelected(null)} />
       )}

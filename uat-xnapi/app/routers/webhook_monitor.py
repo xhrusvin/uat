@@ -52,24 +52,48 @@ async def list_document_uploaded(request: Request, payload: WebhookListRequest):
         ):
             user_map[str(u.get("xn_user_id", ""))] = u
 
+    # AI validation results live in documents_new, keyed by the LOCAL users._id
+    # (not xn_user_id) + document_id.
+    from bson import ObjectId
+    local_ids = [u["_id"] for u in user_map.values()]
+    doc_ids   = list({str(d.get("document_id", "")) for d in docs if d.get("document_id")})
+    doc_id_variants: list = list(doc_ids)
+    doc_id_variants += [ObjectId(x) for x in doc_ids if ObjectId.is_valid(x)]
+    ai_map: dict = {}
+    if local_ids and doc_ids:
+        async for a in db["documents_new"].find(
+            {"user_id": {"$in": local_ids}, "document_id": {"$in": doc_id_variants}},
+            {"user_id": 1, "document_id": 1, "ai_status": 1, "ai_reason": 1,
+             "ai_attempted": 1, "level": 1, "document_type_name": 1},
+        ):
+            ai_map[(str(a["user_id"]), str(a.get("document_id")))] = a
+
+    def _fmt(dt):
+        return dt.isoformat() if dt and hasattr(dt, "isoformat") else str(dt) if dt else None
+
     results = []
     for d in docs:
         uid = str(d.get("user_id", ""))
         u   = user_map.get(uid)  # may be None — leave blank if not found
-
-        def _fmt(dt):
-            return dt.isoformat() if dt and hasattr(dt, "isoformat") else str(dt) if dt else None
+        did = str(d.get("document_id", ""))
+        ai  = ai_map.get((str(u["_id"]), did)) if u else None
 
         results.append({
             "id":          str(d["_id"]),
             "user_id":     uid,
-            "document_id": str(d.get("document_id", "")),
+            "document_id": did,
             "uploaded_at": _fmt(d.get("uploaded_at")),
             "status":      d.get("status", "uploaded"),
             # User details — None if not found in users collection
             "name":        " ".join(filter(None, [u.get("first_name",""), u.get("last_name","")])).strip() if u else None,
             "email":       u.get("email") if u else None,
             "phone":       u.get("phone") if u else None,
+            # AI validation (documents_new) — None if the document was never AI-checked
+            "ai_attempted":       bool(ai.get("ai_attempted")) if ai else False,
+            "ai_status":          ai.get("ai_status") if ai else None,
+            "ai_reason":          ai.get("ai_reason") if ai else None,
+            "document_type_name": ai.get("document_type_name") if ai else None,
+            "level":              ai.get("level") if ai else None,
         })
 
     return {

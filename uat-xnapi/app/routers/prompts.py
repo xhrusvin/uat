@@ -93,6 +93,34 @@ async def create_prompt(request: Request, payload: PromptCreate):
     return {"success": True, "message": "Prompt created", "data": _serialize(doc)}
 
 
+DEFAULT_PROMPT = "Analise and find document name"
+
+
+@router.get("/by-document-type", summary="Get the prompt used to AI-validate a document type",
+            dependencies=[Depends(verify_api_key)])
+@limiter.limit("60/minute")
+async def get_prompt_by_document_type(request: Request, name: str):
+    """
+    Same lookup the validator uses: first prompt whose document_type_code
+    matches the document type name (case-insensitive, substring). Falls back
+    to the default prompt when nothing matches.
+    NOTE: must stay above /{prompt_id}.
+    """
+    import re
+    name = (name or "").strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="name is required")
+    db  = _get_db()
+    doc = await db["prompts"].find_one(
+        {"document_type_code": {"$regex": re.escape(name), "$options": "i"}})
+    if doc and doc.get("prompt_text"):
+        return {"success": True, "is_default": False, "data": _serialize(doc)}
+    return {"success": True, "is_default": True,
+            "data": {"document_type_code": name, "prompt_text": DEFAULT_PROMPT,
+                     "level": doc.get("level") if doc else None,
+                     "version": None, "is_active": None}}
+
+
 @router.get("/{prompt_id}", summary="Get a prompt by ID", dependencies=[Depends(verify_api_key)])
 async def get_prompt(request: Request, prompt_id: str):
     db = _get_db()
